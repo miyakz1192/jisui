@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# 教科書の写真・秘密情報・家のネットワークの情報が、公開リポジトリにコミットされるのを止める。
+# 有効化: git config core.hooksPath .githooks
+set -euo pipefail
+
+MAX_BYTES=$((1024 * 1024))   # 1MB
+# 画像の例外:自作のテスト用ダミーと、アプリのアイコンなど自作の素材だけ
+ALLOW_DIRS=("tests/fixtures/synthetic/" "app/src/main/res/")
+status=0
+
+while IFS= read -r -d '' file; do
+  lower=$(printf '%s' "$file" | tr '[:upper:]' '[:lower:]')
+  base=$(basename "$file")
+
+  case "$file" in
+    data/*|*/data/*)
+      echo "NG: data/ 以下はコミットできません: $file"; status=1; continue ;;
+  esac
+  case "$base" in
+    .env|.env.*)
+      if [ "$base" != ".env.example" ]; then
+        echo "NG: .env はコミットできません: $file"; status=1; continue
+      fi ;;
+    local.properties|*.jks|*.keystore|*.p12)
+      echo "NG: 端末ごとの設定や署名の鍵はコミットできません: $file"; status=1; continue ;;
+  esac
+
+  case "$lower" in
+    *.jpg|*.jpeg|*.png|*.heic|*.heif|*.webp|*.tif|*.tiff|*.bmp|*.gif|*.pdf|*.mp4|*.mov)
+      ok=0
+      for d in "${ALLOW_DIRS[@]}"; do case "$file" in "$d"*) ok=1 ;; esac; done
+      if [ "$ok" -ne 1 ]; then
+        echo "NG: 画像・PDF・動画はコミットできません(自作ダミーは tests/fixtures/synthetic/ へ): $file"; status=1; continue
+      fi ;;
+  esac
+
+  size=$(git cat-file -s ":$file" 2>/dev/null || echo 0)
+  if [ "$size" -gt "$MAX_BYTES" ]; then
+    echo "NG: 1MBを超えるファイルはコミットできません($size bytes): $file"; status=1; continue
+  fi
+
+  content=$(git show ":$file" 2>/dev/null || true)
+  if printf '%s' "$content" | grep -Eq 'AIza[0-9A-Za-z_-]{30,}|sk-ant-[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z]{32,}'; then
+    echo "NG: APIキーらしき文字列が含まれています: $file"; status=1; continue
+  fi
+  # 家のネットワークのアドレス(サーバや端末のアドレスは、アプリの設定画面で入力する)
+  if [ "$file" != ".githooks/pre-commit" ] && \
+     printf '%s' "$content" | grep -Eq '(^|[^0-9.])(192\.168|10\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01]))\.[0-9]{1,3}\.[0-9]{1,3}'; then
+    echo "NG: 家のネットワークのアドレスらしき文字列が含まれています: $file"; status=1; continue
+  fi
+done < <(git diff --cached --name-only --diff-filter=ACMR -z)
+
+if [ "$status" -ne 0 ]; then
+  echo
+  echo "コミットを中止しました。このリポジトリは公開されています。"
+fi
+exit "$status"

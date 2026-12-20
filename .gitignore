@@ -1,0 +1,35 @@
+# 秘密情報・端末ごとの設定
+.env
+.env.*
+!.env.example
+local.properties
+*.jks
+*.keystore
+
+# 写真やデータはリポジトリに入れない(自作のダミーと、アプリの素材だけは例外)
+data/
+*.jpg
+*.jpeg
+*.png
+*.heic
+*.webp
+*.pdf
+*.mp4
+!tests/fixtures/synthetic/**
+!app/src/main/res/**
+
+# Android / Gradle のビルド生成物
+.gradle/
+build/
+*/build/
+captures/
+*.apk
+*.aab
+.externalNativeBuild/
+.cxx/
+
+# エディタ・OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
