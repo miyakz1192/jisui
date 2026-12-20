@@ -13,6 +13,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
@@ -133,6 +134,8 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
     var lastFile by remember { mutableStateOf<File?>(null) }
     var lastThumb by remember { mutableStateOf<Bitmap?>(null) }
     var viewing by remember { mutableStateOf<File?>(null) }
+    var camera by remember { mutableStateOf<Camera?>(null) }
+    var torchOn by remember { mutableStateOf(false) }
 
     fun shoot(byAuto: Boolean = false) {
         if (capturing) return
@@ -198,7 +201,8 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
                         }
                     }
                     provider.unbindAll()
-                    provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture, analysis)
+                    camera = provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture, analysis)
+                    camera?.cameraControl?.enableTorch(torchOn)
                     Log.i(TAG, "撮影の解像度: ${imageCapture.resolutionInfo?.resolution}")
                 }, ContextCompat.getMainExecutor(ctx))
                 view
@@ -219,6 +223,13 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
                 autoOn = !autoOn
                 synchronized(auto) { auto.reset() }
             }) { Text(if (autoOn) "自動: 入" else "自動: 切") }
+            // 暗いときに、ライトをつけたままにする(撮る瞬間だけ光るフラッシュでは、判定の映像と写真の明るさが変わる)
+            if (camera?.cameraInfo?.hasFlashUnit() == true) {
+                Button(onClick = {
+                    torchOn = !torchOn
+                    camera?.cameraControl?.enableTorch(torchOn)
+                }) { Text(if (torchOn) "ライト: 入" else "ライト: 切") }
+            }
             Button(onClick = { shoot() }, shape = CircleShape, modifier = Modifier.size(96.dp)) { Text("撮る") }
         }
         lastThumb?.let { thumb ->
