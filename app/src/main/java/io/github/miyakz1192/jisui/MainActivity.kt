@@ -2,6 +2,10 @@ package io.github.miyakz1192.jisui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.os.Bundle
 import android.util.Log
 import android.view.KeyEvent
@@ -10,6 +14,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
@@ -49,6 +54,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
 private const val TAG = "jisui"
 
@@ -114,19 +120,34 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
             .build()
     }
     var shots by remember { mutableIntStateOf(0) }
-    var message by remember { mutableStateOf("見開きを画面に収めて、「撮る」か音量ボタンを押してください") }
+    var message by remember { mutableStateOf("見開きを画面に収めて、静止させてください") }
+    var autoOn by remember { mutableStateOf(true) }
+    var status by remember { mutableStateOf("") }
+    val auto = remember { AutoShutter() }
+    var capturing by remember { mutableStateOf(false) }
+    val tone = remember { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 80) }
+    val vibrator = remember { context.getSystemService(Vibrator::class.java) }
+    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
 
-    fun shoot() {
+    fun shoot(byAuto: Boolean = false) {
+        if (capturing) return
+        capturing = true
+        if (!byAuto) synchronized(auto) { auto.markShot(null) }  // 手動で撮ったときも、次はめくりを待つ
         val file = newCaptureFile(context.getExternalFilesDir("captures") ?: context.filesDir)
         val options = ImageCapture.OutputFileOptions.Builder(file).build()
         imageCapture.takePicture(options, ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                    capturing = false
                     shots += 1
-                    message = "保存しました: ${file.name}"
+                    message = "撮りました(${if (byAuto) "自動" else "手動"})。ページをめくってください"
+                    tone.startTone(ToneGenerator.TONE_PROP_BEEP, 150)
+                    vibrator?.vibrate(VibrationEffect.createOneShot(80, VibrationEffect.DEFAULT_AMPLITUDE))
+                    Log.i(TAG, "撮影: ${file.name}(${if (byAuto) "自動" else "手動"})")
                 }
 
                 override fun onError(e: ImageCaptureException) {
+                    capturing = false
                     Log.e(TAG, "撮影に失敗", e)
                     message = "撮影に失敗しました: ${e.message}"
                 }
@@ -143,8 +164,31 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
                 providerFuture.addListener({
                     val provider = providerFuture.get()
                     val preview = Preview.Builder().build().also { it.surfaceProvider = view.surfaceProvider }
+                    // 自動シャッターの判定用。低解像度の映像を、最新のフレームだけ調べる
+                    val analysis = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                    var lastLog = 0L
+                    analysis.setAnalyzer(analysisExecutor) { image ->
+                        val plane = image.planes[0]
+                        val buf = plane.buffer
+                        val bytes = ByteArray(buf.remaining()).also { buf.get(it) }
+                        val frame = AutoShutter.downsample(bytes, image.width, image.height,
+                            plane.rowStride, plane.pixelStride, 64, 48)
+                        image.close()
+                        val now = System.currentTimeMillis()
+                        val d = synchronized(auto) { auto.onFrame(frame, now) }
+                        if (now - lastLog > 500 || d.shoot) {  // 数値の合わせ込みのため、記録に残す
+                            lastLog = now
+                            Log.i(TAG, "判定 %s 動き=%.1f 鮮鋭度=%.0f %s".format(d.state, d.motion, d.sharpness, d.reason))
+                        }
+                        ContextCompat.getMainExecutor(ctx).execute {
+                            status = "動き %.1f / 鮮鋭度 %.0f / %s".format(d.motion, d.sharpness, d.reason)
+                            if (d.shoot && autoOn) shoot(byAuto = true)
+                        }
+                    }
                     provider.unbindAll()
-                    provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
+                    provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture, analysis)
                     Log.i(TAG, "撮影の解像度: ${imageCapture.resolutionInfo?.resolution}")
                 }, ContextCompat.getMainExecutor(ctx))
                 view
@@ -154,12 +198,19 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
         Column(Modifier.align(Alignment.TopStart).padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("撮った枚数: $shots", color = MaterialTheme.colorScheme.onPrimary)
             Text(message, color = MaterialTheme.colorScheme.onPrimary)
+            if (autoOn) Text(status, color = MaterialTheme.colorScheme.onPrimary)
         }
-        Button(
-            onClick = { shoot() },
-            shape = CircleShape,
-            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 24.dp).size(96.dp),
-        ) { Text("撮る") }
+        Column(
+            Modifier.align(Alignment.CenterEnd).padding(end = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Button(onClick = {
+                autoOn = !autoOn
+                synchronized(auto) { auto.reset() }
+            }) { Text(if (autoOn) "自動: 入" else "自動: 切") }
+            Button(onClick = { shoot() }, shape = CircleShape, modifier = Modifier.size(96.dp)) { Text("撮る") }
+        }
     }
 }
 
