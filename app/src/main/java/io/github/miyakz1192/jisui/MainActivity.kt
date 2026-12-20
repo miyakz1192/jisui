@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.util.Log
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -12,6 +13,9 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +24,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -27,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,18 +53,30 @@ import java.util.Locale
 private const val TAG = "jisui"
 
 class MainActivity : ComponentActivity() {
+    /** 音量ボタンが押された回数。画面側はこれが増えたらシャッターを切る */
+    private val volumeShutter = mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme {
-                Surface(Modifier.fillMaxSize()) { CameraScreen() }
+                Surface(Modifier.fillMaxSize()) { CameraScreen(volumeShutter) }
             }
         }
+    }
+
+    // 片手(右手)でスマホを横に持ったまま撮れるよう、音量ボタンもシャッターにする
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+            if (event?.repeatCount == 0) volumeShutter.intValue += 1
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
     }
 }
 
 @Composable
-fun CameraScreen() {
+fun CameraScreen(volumeShutter: MutableIntState) {
     val context = LocalContext.current
     var granted by remember {
         mutableStateOf(
@@ -69,7 +88,7 @@ fun CameraScreen() {
     LaunchedEffect(Unit) { if (!granted) launcher.launch(Manifest.permission.CAMERA) }
 
     if (granted) {
-        CameraWithShutter()
+        CameraWithShutter(volumeShutter)
     } else {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("カメラの使用を許可してください")
@@ -78,15 +97,40 @@ fun CameraScreen() {
 }
 
 @Composable
-fun CameraWithShutter() {
+fun CameraWithShutter(volumeShutter: MutableIntState) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    // 撮影用は画質を優先する(文字起こしに渡すため)
+    // 撮影用は画質を優先する(文字起こしに渡すため)。使える中で一番高い解像度の 4:3 を選ぶ
     val imageCapture = remember {
-        ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).build()
+        val selector = ResolutionSelector.Builder()
+            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+            .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+            .build()
+        ImageCapture.Builder()
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .setResolutionSelector(selector)
+            .build()
     }
     var shots by remember { mutableIntStateOf(0) }
-    var message by remember { mutableStateOf("見開きを画面に収めて、シャッターを押してください") }
+    var message by remember { mutableStateOf("見開きを画面に収めて、「撮る」か音量ボタンを押してください") }
+
+    fun shoot() {
+        val file = newCaptureFile(context.getExternalFilesDir("captures") ?: context.filesDir)
+        val options = ImageCapture.OutputFileOptions.Builder(file).build()
+        imageCapture.takePicture(options, ContextCompat.getMainExecutor(context),
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                    shots += 1
+                    message = "保存しました: ${file.name}"
+                }
+
+                override fun onError(e: ImageCaptureException) {
+                    Log.e(TAG, "撮影に失敗", e)
+                    message = "撮影に失敗しました: ${e.message}"
+                }
+            })
+    }
+    LaunchedEffect(volumeShutter.intValue) { if (volumeShutter.intValue > 0) shoot() }
 
     Box(Modifier.fillMaxSize()) {
         AndroidView(
@@ -103,30 +147,16 @@ fun CameraWithShutter() {
                 view
             },
         )
-        Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        // 本を左手で押さえ、右手でスマホを持つので、表示は左上、シャッターは右端の中央に置く
+        Column(Modifier.align(Alignment.TopStart).padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("撮った枚数: $shots", color = MaterialTheme.colorScheme.onPrimary)
             Text(message, color = MaterialTheme.colorScheme.onPrimary)
-            Button(onClick = {
-                val file = newCaptureFile(context.getExternalFilesDir("captures") ?: context.filesDir)
-                val options = ImageCapture.OutputFileOptions.Builder(file).build()
-                imageCapture.takePicture(options, ContextCompat.getMainExecutor(context),
-                    object : ImageCapture.OnImageSavedCallback {
-                        override fun onImageSaved(result: ImageCapture.OutputFileResults) {
-                            shots += 1
-                            message = "保存しました: ${file.name}"
-                        }
-
-                        override fun onError(e: ImageCaptureException) {
-                            Log.e(TAG, "撮影に失敗", e)
-                            message = "撮影に失敗しました: ${e.message}"
-                        }
-                    })
-            }) { Text("シャッター") }
         }
+        Button(
+            onClick = { shoot() },
+            shape = CircleShape,
+            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 24.dp).size(96.dp),
+        ) { Text("撮る") }
     }
 }
 
