@@ -20,6 +20,7 @@ data/
 
 # Android / Gradle のビルド生成物
 .gradle/
+.kotlin/
 build/
 */build/
 captures/
