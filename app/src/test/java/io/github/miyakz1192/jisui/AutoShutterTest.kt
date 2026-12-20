@@ -1,0 +1,74 @@
+package io.github.miyakz1192.jisui
+
+import io.github.miyakz1192.jisui.AutoShutter.Frame
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** 自動シャッターの判定のテスト。画像はすべて計算で作ったダミー。 */
+class AutoShutterTest {
+
+    /** 縞模様の「ページ」。seed を変えると別のページになる。shift で手の揺れを真似る */
+    private fun page(seed: Int, shift: Int = 0, blur: Boolean = false): Frame {
+        val w = 64
+        val h = 48
+        val px = IntArray(w * h) { i ->
+            val x = i % w + shift
+            val y = i / w
+            if (blur) 128 else if (((x / (2 + seed % 3)) + (y / 3) * seed) % 2 == 0) 30 else 220
+        }
+        return Frame(w, h, px)
+    }
+
+    private fun feed(a: AutoShutter, frames: List<Frame>, startMillis: Long = 0, stepMillis: Long = 100) =
+        frames.mapIndexed { i, f -> a.onFrame(f, startMillis + i * stepMillis) }
+
+    @Test
+    fun 静止が続いたら1回だけ撮る() {
+        val a = AutoShutter()
+        val shots = feed(a, List(20) { page(1) }).count { it.shoot }
+        assertEquals(1, shots)
+        assertEquals(AutoShutter.State.WAIT_TURN, a.state)
+    }
+
+    @Test
+    fun 静止の時間が足りなければ撮らない() {
+        val a = AutoShutter()
+        assertFalse(feed(a, List(5) { page(1) }).any { it.shoot })  // 400ms しか静止していない
+    }
+
+    @Test
+    fun めくったら次のページを撮る() {
+        val a = AutoShutter()
+        val frames = List(10) { page(1) } + listOf(page(2, shift = 7), page(3, shift = 3)) + List(10) { page(2) }
+        assertEquals(2, feed(a, frames).count { it.shoot })
+    }
+
+    @Test
+    fun めくらずに手だけ動かしたら同じページは撮らない() {
+        val a = AutoShutter()
+        val frames = List(10) { page(1) } + listOf(page(2, shift = 7)) + List(10) { page(1) }
+        val decisions = feed(a, frames)
+        assertEquals(1, decisions.count { it.shoot })
+        assertTrue(decisions.last().reason.contains("同じ"))
+    }
+
+    @Test
+    fun ぼけていたら撮らない() {
+        val a = AutoShutter()
+        val decisions = feed(a, List(20) { page(1, blur = true) })
+        assertFalse(decisions.any { it.shoot })
+        assertTrue(decisions.last().reason.contains("ピント"))
+    }
+
+    @Test
+    fun 縮小画像はブロックの平均になる() {
+        // 左半分が 0、右半分が 200 の 8x4 の画像を 2x1 に縮める
+        val w = 8
+        val h = 4
+        val y = ByteArray(w * h) { i -> if (i % w < 4) 0 else 200.toByte() }
+        val f = AutoShutter.downsample(y, w, h, rowStride = w, pixelStride = 1, outWidth = 2, outHeight = 1)
+        assertEquals(listOf(0, 200), f.pixels.toList())
+    }
+}
