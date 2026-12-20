@@ -172,11 +172,15 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
-                val view = PreviewView(ctx)
+                // 写真と同じ範囲(4:3)をそのまま映す。画面いっぱいに広げると上下が切れ、実際より近く写っているように見える
+                val view = PreviewView(ctx).apply { scaleType = PreviewView.ScaleType.FIT_CENTER }
                 val providerFuture = ProcessCameraProvider.getInstance(ctx)
                 providerFuture.addListener({
                     val provider = providerFuture.get()
-                    val preview = Preview.Builder().build().also { it.surfaceProvider = view.surfaceProvider }
+                    val preview = Preview.Builder()
+                        .setResolutionSelector(ResolutionSelector.Builder()
+                            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY).build())
+                        .build().also { it.surfaceProvider = view.surfaceProvider }
                     // 自動シャッターの判定用。低解像度の映像を、最新のフレームだけ調べる
                     val analysis = ImageAnalysis.Builder()
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
@@ -208,6 +212,7 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
                 view
             },
         )
+        GuideFrame(Modifier.fillMaxSize())
         // 本を左手で押さえ、右手でスマホを持つので、表示は左上、シャッターは右端の中央に置く
         Column(Modifier.align(Alignment.TopStart).padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("撮った枚数: $shots", color = MaterialTheme.colorScheme.onPrimary)
