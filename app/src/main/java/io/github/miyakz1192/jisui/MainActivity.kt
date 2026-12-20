@@ -105,6 +105,8 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
         val selector = ResolutionSelector.Builder()
             .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
             .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+            // 既定ではフレームレートを優先して、撮影に時間のかかる最大の解像度を除いてしまう
+            .setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
             .build()
         ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
@@ -143,6 +145,7 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
                     val preview = Preview.Builder().build().also { it.surfaceProvider = view.surfaceProvider }
                     provider.unbindAll()
                     provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
+                    Log.i(TAG, "撮影の解像度: ${imageCapture.resolutionInfo?.resolution}")
                 }, ContextCompat.getMainExecutor(ctx))
                 view
             },
