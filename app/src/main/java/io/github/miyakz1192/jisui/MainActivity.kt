@@ -30,6 +30,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import android.graphics.Bitmap
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -128,6 +130,9 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
     val tone = remember { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 80) }
     val vibrator = remember { context.getSystemService(Vibrator::class.java) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    var lastFile by remember { mutableStateOf<File?>(null) }
+    var lastThumb by remember { mutableStateOf<Bitmap?>(null) }
+    var viewing by remember { mutableStateOf<File?>(null) }
 
     fun shoot(byAuto: Boolean = false) {
         if (capturing) return
@@ -140,6 +145,11 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
                 override fun onImageSaved(result: ImageCapture.OutputFileResults) {
                     capturing = false
                     shots += 1
+                    lastFile = file
+                    analysisExecutor.execute {  // 縮小画像は裏で作る
+                        val thumb = loadPhoto(file, 320)
+                        ContextCompat.getMainExecutor(context).execute { lastThumb = thumb }
+                    }
                     message = "撮りました(${if (byAuto) "自動" else "手動"})。ページをめくってください"
                     tone.startTone(ToneGenerator.TONE_PROP_BEEP, 150)
                     vibrator?.vibrate(VibrationEffect.createOneShot(80, VibrationEffect.DEFAULT_AMPLITUDE))
@@ -184,7 +194,7 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
                         }
                         ContextCompat.getMainExecutor(ctx).execute {
                             status = "動き %.1f / 鮮鋭度 %.0f / %s".format(d.motion, d.sharpness, d.reason)
-                            if (d.shoot && autoOn) shoot(byAuto = true)
+                            if (d.shoot && autoOn && viewing == null) shoot(byAuto = true)
                         }
                     }
                     provider.unbindAll()
@@ -211,6 +221,10 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
             }) { Text(if (autoOn) "自動: 入" else "自動: 切") }
             Button(onClick = { shoot() }, shape = CircleShape, modifier = Modifier.size(96.dp)) { Text("撮る") }
         }
+        lastThumb?.let { thumb ->
+            Thumbnail(thumb, Modifier.align(Alignment.BottomStart).padding(16.dp).width(160.dp)) { viewing = lastFile }
+        }
+        viewing?.let { file -> FullScreenPhoto(file) { viewing = null } }
     }
 }
 
