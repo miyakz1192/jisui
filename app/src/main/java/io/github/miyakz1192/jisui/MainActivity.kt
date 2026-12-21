@@ -168,7 +168,8 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
         }
         capturing = true
         if (!byAuto) synchronized(auto) { auto.markShot(null) }  // 手動で撮ったときも、次はめくりを待つ
-        val file = Shelf.nextPhoto(chapterDir)
+        // 撮影の処理はカメラの準備のときに1度だけ作られるので、いまの設定から置き場を求める(作ったときの値を使わない)
+        val file = Shelf.nextPhoto(Shelf.chapterDir(root, settings.book, settings.chapter))
         val shotSettings = settings
         val options = ImageCapture.OutputFileOptions.Builder(file).build()
         imageCapture.takePicture(options, ContextCompat.getMainExecutor(context),
