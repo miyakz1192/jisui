@@ -307,7 +307,7 @@ data class Progress(val shot: Int = 0, val sent: Int = 0, val noGutter: List<Int
                     val doneSent: Boolean = false, val server: String = "") {
     fun summary(): String = buildString {
         append("撮影 ${shot}枚・送信済み ${sent}枚")
-        if (noGutter.isNotEmpty()) append("・綴じ目が見つからない: ${noGutter.joinToString(", ")}枚目")
+        if (noGutter.isNotEmpty()) append("・本が写っていないので除いた: ${noGutter.joinToString(", ")}枚目")
         if (doneSent) append("・撮り終わりを送信済み")
         if (server.isNotEmpty()) append("・$server")
     }
