@@ -55,14 +55,16 @@ object Server {
 private val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
 /** 撮った写真を送る仕事を積む。届かなければ、間をあけて送り直す(アプリを閉じても続く)。 */
-fun enqueuePhoto(context: Context, photo: File, book: String, chapter: String) {
+fun enqueuePhoto(context: Context, photo: File, book: String, chapter: String, replace: Boolean = false) {
     val seq = Shelf.seqOf(photo) ?: return
     val req = OneTimeWorkRequestBuilder<PhotoWorker>()
         .setInputData(workDataOf("path" to photo.path, "book" to book, "chapter" to chapter, "seq" to seq))
         .setConstraints(constraints)
         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
         .build()
-    WorkManager.getInstance(context).enqueueUniqueWork("photo:${photo.path}", ExistingWorkPolicy.KEEP, req)
+    // 撮り直しは、前の写真を送る仕事が残っていても置き換える
+    WorkManager.getInstance(context).enqueueUniqueWork("photo:${photo.path}",
+        if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, req)
 }
 
 /** 撮り終わりを知らせる仕事を積む。章の写真がすべて届いてから送る。 */

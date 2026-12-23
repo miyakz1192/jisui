@@ -43,10 +43,11 @@ object Shelf {
     fun photos(dir: File): List<File> =
         (dir.listFiles() ?: emptyArray()).filter { seqOf(it) != null }.sortedBy { it.name }
 
+    fun photoFile(dir: File, seq: Int): File = File(dir, "%04d.jpg".format(seq))
+
     fun nextPhoto(dir: File): File {
         dir.mkdirs()
-        val next = (photos(dir).mapNotNull { seqOf(it) }.maxOrNull() ?: 0) + 1
-        return File(dir, "%04d.jpg".format(next))
+        return photoFile(dir, (photos(dir).mapNotNull { seqOf(it) }.maxOrNull() ?: 0) + 1)
     }
 
     fun sentMark(photo: File): File = File(photo.parentFile, photo.nameWithoutExtension + ".sent")
