@@ -25,8 +25,8 @@ class AutoShutter(var settings: Settings = Settings()) {
         val minSharpness: Double = 30.0,
         /** 前回撮った画像との差がこれ未満なら、同じページとみなして撮らない */
         val duplicateBelow: Double = 6.0,
-        /** 水平からの傾き(度)がこれを超えたら撮らない。本は机に置き、スマホをほぼ水平に構えて撮る */
-        val maxTilt: Double = 35.0,
+        /** 水平からの傾き(度)がこれを超えたら撮らない。実測では、撮るときは14〜16度、構える途中や下ろすときは30〜55度 */
+        val maxTilt: Double = 25.0,
     )
 
     enum class State { WAIT_STILL, WAIT_TURN }
