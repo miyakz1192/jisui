@@ -237,7 +237,8 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
                         }
                         ContextCompat.getMainExecutor(ctx).execute {
                             status = "動き %.1f / 鮮鋭度 %.0f / %s".format(d.motion, d.sharpness, d.reason)
-                            if (d.shoot && autoOn && viewing == null) shoot(byAuto = true)
+                            // 撮り直しの間は、目当てのページへめくる途中で切れないよう、自動では撮らない
+                            if (d.shoot && autoOn && viewing == null && retakeSeq == null) shoot(byAuto = true)
                         }
                     }
                     provider.unbindAll()
@@ -262,7 +263,7 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
                         Button(onClick = {
                             retakeSeq = n
                             synchronized(auto) { auto.reset() }
-                            message = "${n}枚目のページを開いて、撮ってください(次の1枚が撮り直しになります)"
+                            message = "${n}枚目のページを開いたら、「撮る」か音量ボタンで撮ってください(撮り直しの間は自動で撮りません)"
                         }) { Text("${n}枚目を撮り直す") }
                     } else {
                         Button(onClick = { retakeSeq = null; message = "撮り直しをやめました" }) { Text("撮り直しをやめる") }
