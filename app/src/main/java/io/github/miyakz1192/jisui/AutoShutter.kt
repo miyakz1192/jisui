@@ -10,6 +10,7 @@ import kotlin.math.abs
  *   静止待ち --(動きの小さい状態が stableMillis 続き、ピントが合っている)--> 撮影 --> めくり待ち
  *   めくり待ち --(大きな動き = ページをめくった、手を動かした)--> 静止待ち
  * 撮る直前に、前回撮った画像とほぼ同じなら撮らない(めくらずに手だけ動かした場合の重複防止)。
+ * スマホが水平から大きく傾いているときも撮らない(下ろす途中や、床・机を写したときに切れないため)。
  */
 class AutoShutter(var settings: Settings = Settings()) {
 
@@ -24,6 +25,8 @@ class AutoShutter(var settings: Settings = Settings()) {
         val minSharpness: Double = 30.0,
         /** 前回撮った画像との差がこれ未満なら、同じページとみなして撮らない */
         val duplicateBelow: Double = 6.0,
+        /** 水平からの傾き(度)がこれを超えたら撮らない。実測では、撮るときは14〜16度、構える途中や下ろすときは30〜55度 */
+        val maxTilt: Double = 25.0,
     )
 
     enum class State { WAIT_STILL, WAIT_TURN }
@@ -35,6 +38,7 @@ class AutoShutter(var settings: Settings = Settings()) {
         val motion: Double,
         val sharpness: Double,
         val reason: String,
+        val tilt: Double? = null,
     )
 
     var state = State.WAIT_STILL
@@ -42,6 +46,9 @@ class AutoShutter(var settings: Settings = Settings()) {
     private var previous: Frame? = null
     private var lastShot: Frame? = null
     private var stillSince: Long? = null
+
+    /** スマホの水平からの傾き(度)。センサーから入れる。null なら傾きでは止めない */
+    @Volatile var tilt: Double? = null
 
     fun reset() {
         state = State.WAIT_STILL
@@ -57,7 +64,9 @@ class AutoShutter(var settings: Settings = Settings()) {
         stillSince = null
     }
 
-    fun onFrame(frame: Frame, timeMillis: Long): Decision {
+    fun onFrame(frame: Frame, timeMillis: Long): Decision = decide(frame, timeMillis).copy(tilt = tilt)
+
+    private fun decide(frame: Frame, timeMillis: Long): Decision {
         val prev = previous
         previous = frame
         val sharp = sharpness(frame)
@@ -84,6 +93,10 @@ class AutoShutter(var settings: Settings = Settings()) {
                 if (timeMillis - since < s.stableMillis) {
                     return Decision(state, false, motion, sharp, "静止を確かめています")
                 }
+                val t = tilt
+                if (t != null && t > s.maxTilt) {
+                    return Decision(state, false, motion, sharp, "傾いています。スマホを水平に構えてください")
+                }
                 if (sharp < s.minSharpness) {
                     return Decision(state, false, motion, sharp, "ピントが合っていません")
                 }
@@ -105,6 +118,13 @@ class AutoShutter(var settings: Settings = Settings()) {
     }
 
     companion object {
+        /** 重力の向き(端末の x, y, z 軸の成分)から、画面が水平からどれだけ傾いているか(度)を求める */
+        fun tiltDegrees(x: Float, y: Float, z: Float): Double {
+            val g = kotlin.math.sqrt((x * x + y * y + z * z).toDouble())
+            if (g < 1e-3) return 0.0
+            return Math.toDegrees(kotlin.math.acos((abs(z) / g).coerceIn(0.0, 1.0)))
+        }
+
         /** 2枚の縮小画像の、画素の差の平均 */
         fun difference(a: Frame, b: Frame): Double {
             var sum = 0L
