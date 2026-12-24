@@ -144,6 +144,7 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
     var settings by remember { mutableStateOf(Settings.load(context)) }
     var editing by remember { mutableStateOf(!settings.ready) }
     var confirmDone by remember { mutableStateOf(false) }
+    var retakeSeq by remember { mutableStateOf<Int?>(null) }  // 撮り直す写真の番号。次の1枚をこの番号で撮る
     var progress by remember { mutableStateOf(Progress()) }
     val chapterDir = Shelf.chapterDir(root, settings.book, settings.chapter)
 
@@ -169,7 +170,10 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
         capturing = true
         if (!byAuto) synchronized(auto) { auto.markShot(null) }  // 手動で撮ったときも、次はめくりを待つ
         // 撮影の処理はカメラの準備のときに1度だけ作られるので、いまの設定から置き場を求める(作ったときの値を使わない)
-        val file = Shelf.nextPhoto(Shelf.chapterDir(root, settings.book, settings.chapter))
+        val dir = Shelf.chapterDir(root, settings.book, settings.chapter)
+        val retake = retakeSeq
+        val file = if (retake != null) Shelf.photoFile(dir, retake) else Shelf.nextPhoto(dir)
+        if (retake != null) Shelf.sentMark(file).delete()  // 撮り直した写真を、もう一度送る
         val shotSettings = settings
         val options = ImageCapture.OutputFileOptions.Builder(file).build()
         imageCapture.takePicture(options, ContextCompat.getMainExecutor(context),
@@ -177,13 +181,15 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
                 override fun onImageSaved(result: ImageCapture.OutputFileResults) {
                     capturing = false
                     shots += 1
-                    enqueuePhoto(context, file, shotSettings.book, shotSettings.chapter)
+                    enqueuePhoto(context, file, shotSettings.book, shotSettings.chapter, replace = retake != null)
+                    if (retake != null) retakeSeq = null
                     lastFile = file
                     analysisExecutor.execute {  // 縮小画像は裏で作る
                         val thumb = loadPhoto(file, 320)
                         ContextCompat.getMainExecutor(context).execute { lastThumb = thumb }
                     }
-                    message = "撮りました(${if (byAuto) "自動" else "手動"})。ページをめくってください"
+                    message = if (retake != null) "${retake}枚目を撮り直しました。続きのページに戻って撮ってください"
+                              else "撮りました(${if (byAuto) "自動" else "手動"})。ページをめくってください"
                     tone.startTone(ToneGenerator.TONE_PROP_BEEP, 150)
                     vibrator?.vibrate(VibrationEffect.createOneShot(80, VibrationEffect.DEFAULT_AMPLITUDE))
                     Log.i(TAG, "撮影: ${file.name}(${if (byAuto) "自動" else "手動"})")
@@ -231,7 +237,8 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
                         }
                         ContextCompat.getMainExecutor(ctx).execute {
                             status = "動き %.1f / 鮮鋭度 %.0f / %s".format(d.motion, d.sharpness, d.reason)
-                            if (d.shoot && autoOn && viewing == null) shoot(byAuto = true)
+                            // 撮り直しの間は、目当てのページへめくる途中で切れないよう、自動では撮らない
+                            if (d.shoot && autoOn && viewing == null && retakeSeq == null) shoot(byAuto = true)
                         }
                     }
                     provider.unbindAll()
@@ -251,6 +258,17 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
             if (autoOn) Text(status, color = MaterialTheme.colorScheme.onPrimary)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { editing = true }) { Text("本と章・送り先") }
+                progress.blurry.firstOrNull()?.let { n ->
+                    if (retakeSeq == null) {
+                        Button(onClick = {
+                            retakeSeq = n
+                            synchronized(auto) { auto.reset() }
+                            message = "${n}枚目のページを開いたら、「撮る」か音量ボタンで撮ってください(撮り直しの間は自動で撮りません)"
+                        }) { Text("${n}枚目を撮り直す") }
+                    } else {
+                        Button(onClick = { retakeSeq = null; message = "撮り直しをやめました" }) { Text("撮り直しをやめる") }
+                    }
+                }
                 if (settings.ready && progress.shot > 0) Button(onClick = { confirmDone = true }) { Text("撮り終わり") }
             }
         }
@@ -304,10 +322,12 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
 
 /** 章の進み具合。サーバの状態は、撮り終わりを送った章についてだけ尋ねる。 */
 data class Progress(val shot: Int = 0, val sent: Int = 0, val noGutter: List<Int> = emptyList(),
+                    val blurry: List<Int> = emptyList(),
                     val doneSent: Boolean = false, val server: String = "") {
     fun summary(): String = buildString {
         append("撮影 ${shot}枚・送信済み ${sent}枚")
         if (noGutter.isNotEmpty()) append("・本が写っていないので除いた: ${noGutter.joinToString(", ")}枚目")
+        if (blurry.isNotEmpty()) append("・ぶれている: ${blurry.joinToString(", ")}枚目")
         if (doneSent) append("・撮り終わりを送信済み")
         if (server.isNotEmpty()) append("・$server")
     }
@@ -319,6 +339,8 @@ data class Progress(val shot: Int = 0, val sent: Int = 0, val noGutter: List<Int
         fun read(dir: File, ask: Settings?, prev: Progress): Progress {
             val photos = Shelf.photos(dir)
             val marks = photos.map { Shelf.sentMark(it) }.filter { it.exists() }
+            val replies = marks.mapNotNull { m -> runCatching { JSONObject(m.readText()) }.getOrNull() }
+            val blurry = replies.filter { it.optBoolean("blurry", false) }.map { it.optInt("seq") }.sorted()
             val noGutter = marks.mapNotNull { m ->
                 runCatching { JSONObject(m.readText()) }.getOrNull()
                     ?.takeIf { !it.optBoolean("gutter_found", true) }?.optInt("seq")
@@ -334,7 +356,7 @@ data class Progress(val shot: Int = 0, val sent: Int = 0, val noGutter: List<Int
                     else "サーバ: $state ${job.optInt("ok")}/${job.optInt("pages")}ページ、要確認 ${job.optInt("review")}件"
                 }.getOrDefault("サーバ: 状態を読めません(${r.code})")
             }
-            return Progress(photos.size, marks.size, noGutter, doneSent, server)
+            return Progress(photos.size, marks.size, noGutter, blurry, doneSent, server)
         }
     }
 }
