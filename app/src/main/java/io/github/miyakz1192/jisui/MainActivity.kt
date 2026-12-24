@@ -241,6 +241,7 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build()
                     var lastLog = 0L
+                    var lastReason = ""
                     analysis.setAnalyzer(analysisExecutor) { image ->
                         val plane = image.planes[0]
                         val buf = plane.buffer
@@ -250,8 +251,10 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
                         image.close()
                         val now = System.currentTimeMillis()
                         val d = synchronized(auto) { auto.onFrame(frame, now) }
-                        if (now - lastLog > 200 || d.shoot) {  // 数値の合わせ込みのため、記録に残す
+                        // 数値の合わせ込みのため、記録に残す。判定の理由が変わった瞬間(めくり検出・静止の開始・撮影)は間引かない
+                        if (now - lastLog > 200 || d.shoot || d.reason != lastReason) {
                             lastLog = now
+                            lastReason = d.reason
                             val line = "判定 %s 動き=%.1f 鮮鋭度=%.0f 傾き=%.0f %s".format(d.state, d.motion, d.sharpness, d.tilt ?: -1.0, d.reason)
                             Log.i(TAG, line)
                             shutterLog.write(line)
