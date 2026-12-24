@@ -2,6 +2,10 @@ package io.github.miyakz1192.jisui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.VibrationEffect
@@ -42,6 +46,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.MutableIntState
@@ -131,6 +136,19 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
     var autoOn by remember { mutableStateOf(true) }
     var status by remember { mutableStateOf("") }
     val auto = remember { AutoShutter() }
+    val shutterLog = remember { ShutterLog(File(context.getExternalFilesDir("logs") ?: context.filesDir, "shutter.log")) }
+
+    // スマホの傾き(水平からの角度)を、自動シャッターに渡し続ける
+    DisposableEffect(Unit) {
+        val sm = context.getSystemService(SensorManager::class.java)
+        val sensor = sm?.getDefaultSensor(Sensor.TYPE_GRAVITY) ?: sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(e: SensorEvent) { auto.tilt = AutoShutter.tiltDegrees(e.values[0], e.values[1], e.values[2]) }
+            override fun onAccuracyChanged(s: Sensor?, a: Int) {}
+        }
+        if (sensor != null) sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+        onDispose { sm?.unregisterListener(listener) }
+    }
     var capturing by remember { mutableStateOf(false) }
     val tone = remember { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 80) }
     val vibrator = remember { context.getSystemService(Vibrator::class.java) }
@@ -193,6 +211,7 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
                     tone.startTone(ToneGenerator.TONE_PROP_BEEP, 150)
                     vibrator?.vibrate(VibrationEffect.createOneShot(80, VibrationEffect.DEFAULT_AMPLITUDE))
                     Log.i(TAG, "撮影: ${file.name}(${if (byAuto) "自動" else "手動"})")
+                    shutterLog.write("撮影 ${file.name} ${if (byAuto) "自動" else "手動"} 傾き=%.0f".format(auto.tilt ?: -1.0))
                 }
 
                 override fun onError(e: ImageCaptureException) {
@@ -231,12 +250,14 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
                         image.close()
                         val now = System.currentTimeMillis()
                         val d = synchronized(auto) { auto.onFrame(frame, now) }
-                        if (now - lastLog > 500 || d.shoot) {  // 数値の合わせ込みのため、記録に残す
+                        if (now - lastLog > 200 || d.shoot) {  // 数値の合わせ込みのため、記録に残す
                             lastLog = now
-                            Log.i(TAG, "判定 %s 動き=%.1f 鮮鋭度=%.0f %s".format(d.state, d.motion, d.sharpness, d.reason))
+                            val line = "判定 %s 動き=%.1f 鮮鋭度=%.0f 傾き=%.0f %s".format(d.state, d.motion, d.sharpness, d.tilt ?: -1.0, d.reason)
+                            Log.i(TAG, line)
+                            shutterLog.write(line)
                         }
                         ContextCompat.getMainExecutor(ctx).execute {
-                            status = "動き %.1f / 鮮鋭度 %.0f / %s".format(d.motion, d.sharpness, d.reason)
+                            status = "動き %.1f / 鮮鋭度 %.0f / 傾き %.0f° / %s".format(d.motion, d.sharpness, d.tilt ?: -1.0, d.reason)
                             // 撮り直しの間は、目当てのページへめくる途中で切れないよう、自動では撮らない
                             if (d.shoot && autoOn && viewing == null && retakeSeq == null) shoot(byAuto = true)
                         }

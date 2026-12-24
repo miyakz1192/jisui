@@ -71,4 +71,23 @@ class AutoShutterTest {
         val f = AutoShutter.downsample(y, w, h, rowStride = w, pixelStride = 1, outWidth = 2, outHeight = 1)
         assertEquals(listOf(0, 200), f.pixels.toList())
     }
+
+    @Test
+    fun 傾いているあいだは撮らず_水平に戻したら撮る() {
+        val a = AutoShutter()
+        a.tilt = 60.0  // 下ろす途中
+        val tilted = feed(a, List(20) { page(1) })
+        assertFalse(tilted.any { it.shoot })
+        assertTrue(tilted.last().reason.contains("傾いて"))
+        a.tilt = 10.0
+        assertEquals(1, feed(a, List(3) { page(1) }, startMillis = 2000).count { it.shoot })
+    }
+
+    @Test
+    fun 重力の向きから傾きを求める() {
+        assertEquals(0.0, AutoShutter.tiltDegrees(0f, 0f, 9.8f), 0.1)    // 画面を上に水平
+        assertEquals(0.0, AutoShutter.tiltDegrees(0f, 0f, -9.8f), 0.1)   // 画面を下に水平
+        assertEquals(90.0, AutoShutter.tiltDegrees(0f, 9.8f, 0f), 0.1)   // 立てている
+        assertEquals(45.0, AutoShutter.tiltDegrees(0f, 6.93f, 6.93f), 0.5)
+    }
 }
