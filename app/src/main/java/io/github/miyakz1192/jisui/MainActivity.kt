@@ -27,6 +27,7 @@ import androidx.camera.view.PreviewView
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -34,7 +35,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import android.graphics.Bitmap
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -53,10 +56,11 @@ import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.concurrent.Executors
 
 private const val TAG = "jisui"
@@ -136,24 +140,56 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
     var viewing by remember { mutableStateOf<File?>(null) }
     var camera by remember { mutableStateOf<Camera?>(null) }
     var torchOn by remember { mutableStateOf(false) }
+    val root = remember { context.getExternalFilesDir("captures") ?: File(context.filesDir, "captures") }
+    var settings by remember { mutableStateOf(Settings.load(context)) }
+    var editing by remember { mutableStateOf(!settings.ready) }
+    var confirmDone by remember { mutableStateOf(false) }
+    var retakeSeq by remember { mutableStateOf<Int?>(null) }  // 撮り直す写真の番号。次の1枚をこの番号で撮る
+    var progress by remember { mutableStateOf(Progress()) }
+    val chapterDir = Shelf.chapterDir(root, settings.book, settings.chapter)
+
+    // 撮った枚数・届いた枚数・サーバでの処理の状態を、数秒おきに見直す
+    LaunchedEffect(settings) {
+        if (settings.ready) enqueueUnsent(context, chapterDir, settings.book, settings.chapter)
+        var lastAsk = 0L
+        while (true) {
+            val now = System.currentTimeMillis()
+            val askServer = settings.ready && Shelf.doneMark(chapterDir).exists() && now - lastAsk > 15_000
+            if (askServer) lastAsk = now
+            progress = withContext(Dispatchers.IO) { Progress.read(chapterDir, if (askServer) settings else null, progress) }
+            delay(2_000)
+        }
+    }
 
     fun shoot(byAuto: Boolean = false) {
-        if (capturing) return
+        if (capturing || editing || confirmDone) return
+        if (!settings.ready) {
+            message = "先に「本と章・送り先」を入れてください"
+            return
+        }
         capturing = true
         if (!byAuto) synchronized(auto) { auto.markShot(null) }  // 手動で撮ったときも、次はめくりを待つ
-        val file = newCaptureFile(context.getExternalFilesDir("captures") ?: context.filesDir)
+        // 撮影の処理はカメラの準備のときに1度だけ作られるので、いまの設定から置き場を求める(作ったときの値を使わない)
+        val dir = Shelf.chapterDir(root, settings.book, settings.chapter)
+        val retake = retakeSeq
+        val file = if (retake != null) Shelf.photoFile(dir, retake) else Shelf.nextPhoto(dir)
+        if (retake != null) Shelf.sentMark(file).delete()  // 撮り直した写真を、もう一度送る
+        val shotSettings = settings
         val options = ImageCapture.OutputFileOptions.Builder(file).build()
         imageCapture.takePicture(options, ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(result: ImageCapture.OutputFileResults) {
                     capturing = false
                     shots += 1
+                    enqueuePhoto(context, file, shotSettings.book, shotSettings.chapter, replace = retake != null)
+                    if (retake != null) retakeSeq = null
                     lastFile = file
                     analysisExecutor.execute {  // 縮小画像は裏で作る
                         val thumb = loadPhoto(file, 320)
                         ContextCompat.getMainExecutor(context).execute { lastThumb = thumb }
                     }
-                    message = "撮りました(${if (byAuto) "自動" else "手動"})。ページをめくってください"
+                    message = if (retake != null) "${retake}枚目を撮り直しました。続きのページに戻って撮ってください"
+                              else "撮りました(${if (byAuto) "自動" else "手動"})。ページをめくってください"
                     tone.startTone(ToneGenerator.TONE_PROP_BEEP, 150)
                     vibrator?.vibrate(VibrationEffect.createOneShot(80, VibrationEffect.DEFAULT_AMPLITUDE))
                     Log.i(TAG, "撮影: ${file.name}(${if (byAuto) "自動" else "手動"})")
@@ -201,7 +237,8 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
                         }
                         ContextCompat.getMainExecutor(ctx).execute {
                             status = "動き %.1f / 鮮鋭度 %.0f / %s".format(d.motion, d.sharpness, d.reason)
-                            if (d.shoot && autoOn && viewing == null) shoot(byAuto = true)
+                            // 撮り直しの間は、目当てのページへめくる途中で切れないよう、自動では撮らない
+                            if (d.shoot && autoOn && viewing == null && retakeSeq == null) shoot(byAuto = true)
                         }
                     }
                     provider.unbindAll()
@@ -215,9 +252,25 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
         GuideFrame(Modifier.fillMaxSize())
         // 本を左手で押さえ、右手でスマホを持つので、表示は左上、シャッターは右端の中央に置く
         Column(Modifier.align(Alignment.TopStart).padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("撮った枚数: $shots", color = MaterialTheme.colorScheme.onPrimary)
+            Text("${settings.book} / ${settings.chapter}", color = MaterialTheme.colorScheme.onPrimary)
+            Text(progress.summary(), color = MaterialTheme.colorScheme.onPrimary)
             Text(message, color = MaterialTheme.colorScheme.onPrimary)
             if (autoOn) Text(status, color = MaterialTheme.colorScheme.onPrimary)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { editing = true }) { Text("本と章・送り先") }
+                progress.blurry.firstOrNull()?.let { n ->
+                    if (retakeSeq == null) {
+                        Button(onClick = {
+                            retakeSeq = n
+                            synchronized(auto) { auto.reset() }
+                            message = "${n}枚目のページを開いたら、「撮る」か音量ボタンで撮ってください(撮り直しの間は自動で撮りません)"
+                        }) { Text("${n}枚目を撮り直す") }
+                    } else {
+                        Button(onClick = { retakeSeq = null; message = "撮り直しをやめました" }) { Text("撮り直しをやめる") }
+                    }
+                }
+                if (settings.ready && progress.shot > 0) Button(onClick = { confirmDone = true }) { Text("撮り終わり") }
+            }
         }
         Column(
             Modifier.align(Alignment.CenterEnd).padding(end = 24.dp),
@@ -241,12 +294,69 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
             Thumbnail(thumb, Modifier.align(Alignment.BottomStart).padding(16.dp).width(160.dp)) { viewing = lastFile }
         }
         viewing?.let { file -> FullScreenPhoto(file) { viewing = null } }
+        if (editing) {
+            SettingsDialog(settings, onDismiss = { editing = false }) {
+                it.save(context)
+                settings = Settings.load(context)
+                editing = false
+                synchronized(auto) { auto.reset() }
+            }
+        }
+        if (confirmDone) {
+            AlertDialog(
+                onDismissRequest = { confirmDone = false },
+                title = { Text("撮り終わり") },
+                text = { Text("「${settings.chapter}」を撮り終わりにして、サーバで文字起こしを始めますか？(${progress.shot}枚。届いていない写真は、届いてから知らせます)") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        enqueueDone(context, chapterDir, settings.book, settings.chapter)
+                        confirmDone = false
+                        message = "撮り終わりを送ります。次の章は「本と章・送り先」で章を変えてください"
+                    }) { Text("撮り終わりにする") }
+                },
+                dismissButton = { TextButton(onClick = { confirmDone = false }) { Text("やめる") } },
+            )
+        }
     }
 }
 
-/** 撮った写真の保存先。アプリ専用の領域に、撮影時刻の名前で置く(撮った順に並ぶ)。 */
-fun newCaptureFile(dir: File): File {
-    dir.mkdirs()
-    val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
-    return File(dir, "JISUI_$stamp.jpg")
+/** 章の進み具合。サーバの状態は、撮り終わりを送った章についてだけ尋ねる。 */
+data class Progress(val shot: Int = 0, val sent: Int = 0, val noGutter: List<Int> = emptyList(),
+                    val blurry: List<Int> = emptyList(),
+                    val doneSent: Boolean = false, val server: String = "") {
+    fun summary(): String = buildString {
+        append("撮影 ${shot}枚・送信済み ${sent}枚")
+        if (noGutter.isNotEmpty()) append("・本が写っていないので除いた: ${noGutter.joinToString(", ")}枚目")
+        if (blurry.isNotEmpty()) append("・ぶれている: ${blurry.joinToString(", ")}枚目")
+        if (doneSent) append("・撮り終わりを送信済み")
+        if (server.isNotEmpty()) append("・$server")
+    }
+
+    companion object {
+        private val STATES = mapOf("queued" to "処理待ち", "running" to "処理中", "done" to "完了",
+            "partial" to "一部失敗(あとで読み直す)", "failed" to "失敗")
+
+        fun read(dir: File, ask: Settings?, prev: Progress): Progress {
+            val photos = Shelf.photos(dir)
+            val marks = photos.map { Shelf.sentMark(it) }.filter { it.exists() }
+            val replies = marks.mapNotNull { m -> runCatching { JSONObject(m.readText()) }.getOrNull() }
+            val blurry = replies.filter { it.optBoolean("blurry", false) }.map { it.optInt("seq") }.sorted()
+            val noGutter = marks.mapNotNull { m ->
+                runCatching { JSONObject(m.readText()) }.getOrNull()
+                    ?.takeIf { !it.optBoolean("gutter_found", true) }?.optInt("seq")
+            }
+            val doneSent = Shelf.doneMark(dir).exists()
+            var server = if (doneSent) prev.server else ""
+            if (ask != null) {
+                val r = Server.call(ask, "GET", "/api/status", null, "book" to ask.book, "chapter" to ask.chapter)
+                server = runCatching {
+                    val job = JSONObject(r.body).optJSONObject("job") ?: return@runCatching "サーバ: ジョブなし"
+                    val state = STATES[job.optString("state")] ?: job.optString("state")
+                    if (job.isNull("pages")) "サーバ: $state"
+                    else "サーバ: $state ${job.optInt("ok")}/${job.optInt("pages")}ページ、要確認 ${job.optInt("review")}件"
+                }.getOrDefault("サーバ: 状態を読めません(${r.code})")
+            }
+            return Progress(photos.size, marks.size, noGutter, blurry, doneSent, server)
+        }
+    }
 }
