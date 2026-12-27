@@ -90,4 +90,31 @@ class AutoShutterTest {
         assertEquals(90.0, AutoShutter.tiltDegrees(0f, 9.8f, 0f), 0.1)   // 立てている
         assertEquals(45.0, AutoShutter.tiltDegrees(0f, 6.93f, 6.93f), 0.5)
     }
+
+    /** 下側に「手」(暗い帯)を描き足したページ */
+    private fun withHand(f: Frame, rows: IntRange): Frame {
+        val px = f.pixels.copyOf()
+        for (y in rows) for (x in 10 until 40) px[y * f.width + x] = 90
+        return Frame(f.width, f.height, px)
+    }
+
+    @Test
+    fun めくろうと手を伸ばしただけなら_同じページは撮らない() {
+        val a = AutoShutter()
+        val frames = List(10) { page(1) } + listOf(page(2, shift = 7)) + List(10) { withHand(page(1), 34 until 48) }
+        val decisions = feed(a, frames)
+        assertEquals(1, decisions.count { it.shoot })
+        assertTrue(decisions.last().reason.contains("同じ"))
+    }
+
+    @Test
+    fun 撮り始めるまでの動きを返し_捨てたら同じページを撮り直す() {
+        val a = AutoShutter()
+        assertEquals(1, feed(a, List(10) { page(1) }).count { it.shoot })
+        feed(a, listOf(page(2, shift = 5)), startMillis = 1000)    // 撮る前にめくり始めた
+        assertTrue(a.captureStarted() > a.settings.captureMoveAbove)
+        a.discardShot()
+        assertEquals(AutoShutter.State.WAIT_STILL, a.state)
+        assertEquals(1, feed(a, List(10) { page(1) }, startMillis = 2000).count { it.shoot })
+    }
 }

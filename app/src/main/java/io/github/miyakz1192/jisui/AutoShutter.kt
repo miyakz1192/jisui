@@ -11,6 +11,9 @@ import kotlin.math.abs
  *   めくり待ち --(大きな動き = ページをめくった、手を動かした)--> 静止待ち
  * 撮る直前に、前回撮った画像とほぼ同じなら撮らない(めくらずに手だけ動かした場合の重複防止)。
  * スマホが水平から大きく傾いているときも撮らない(下ろす途中や、床・机を写したときに切れないため)。
+ * 前のページとの比較は、手が写りやすい下側を除いて行う(めくろうと手を伸ばしただけで、同じページを撮らないため)。
+ * 撮ると決めてからカメラが実際に撮り始めるまでに大きく動いたら、その写真は捨てて撮り直す
+ * (画質優先の撮影は0.6〜1.2秒遅れ、その間にめくり始めると、めくりの途中が写るため)。
  */
 class AutoShutter(var settings: Settings = Settings()) {
 
@@ -27,6 +30,10 @@ class AutoShutter(var settings: Settings = Settings()) {
         val duplicateBelow: Double = 6.0,
         /** 水平からの傾き(度)がこれを超えたら撮らない。実測では、撮るときは14〜16度、構える途中や下ろすときは30〜55度 */
         val maxTilt: Double = 25.0,
+        /** 前のページとの比較に使う、上からの割合。下側は、本を押さえる手やめくる手が写りやすい */
+        val compareTop: Double = 0.65,
+        /** 撮ると決めてから撮り始めるまでに、これを超える動きがあれば、その写真を捨てる */
+        val captureMoveAbove: Double = 8.0,
     )
 
     enum class State { WAIT_STILL, WAIT_TURN }
@@ -46,6 +53,9 @@ class AutoShutter(var settings: Settings = Settings()) {
     private var previous: Frame? = null
     private var lastShot: Frame? = null
     private var stillSince: Long? = null
+    private var shotBefore: Frame? = null  // 捨てた写真の前に撮った画像(捨てたら比較の相手を戻す)
+    private var watching = false
+    private var motionWhileCapturing = 0.0
 
     /** スマホの水平からの傾き(度)。センサーから入れる。null なら傾きでは止めない */
     @Volatile var tilt: Double? = null
@@ -54,14 +64,33 @@ class AutoShutter(var settings: Settings = Settings()) {
         state = State.WAIT_STILL
         previous = null
         lastShot = null
+        shotBefore = null
         stillSince = null
+        watching = false
     }
 
-    /** 手動で撮ったときにも呼ぶ。次は、めくりを待つ */
+    /** 手動で撮ったときにも呼ぶ。次は、めくりを待つ。撮り始めるまでの動きの見張りも始める */
     fun markShot(frame: Frame?) {
+        shotBefore = lastShot
         lastShot = frame ?: previous
         state = State.WAIT_TURN
         stillSince = null
+        watching = true
+        motionWhileCapturing = 0.0
+    }
+
+    /** カメラが撮り始めたときに呼ぶ。撮ると決めてからの、いちばん大きな動きを返す */
+    fun captureStarted(): Double {
+        watching = false
+        return motionWhileCapturing
+    }
+
+    /** 撮った写真を捨てたときに呼ぶ。同じページを、もう一度撮れるようにする */
+    fun discardShot() {
+        lastShot = shotBefore
+        state = State.WAIT_STILL
+        stillSince = null
+        watching = false
     }
 
     fun onFrame(frame: Frame, timeMillis: Long): Decision = decide(frame, timeMillis).copy(tilt = tilt)
@@ -74,6 +103,7 @@ class AutoShutter(var settings: Settings = Settings()) {
             return Decision(state, false, 0.0, sharp, "最初のフレーム")
         }
         val motion = difference(prev, frame)
+        if (watching) motionWhileCapturing = maxOf(motionWhileCapturing, motion)
         val s = settings
         when (state) {
             State.WAIT_TURN -> {
@@ -101,7 +131,7 @@ class AutoShutter(var settings: Settings = Settings()) {
                     return Decision(state, false, motion, sharp, "ピントが合っていません")
                 }
                 val shot = lastShot
-                if (shot != null && shot.width == frame.width && difference(shot, frame) < s.duplicateBelow) {
+                if (shot != null && shot.width == frame.width && difference(shot, frame, s.compareTop) < s.duplicateBelow) {
                     return Decision(state, false, motion, sharp, "前のページと同じです。めくってください")
                 }
                 markShot(frame)
@@ -126,10 +156,11 @@ class AutoShutter(var settings: Settings = Settings()) {
         }
 
         /** 2枚の縮小画像の、画素の差の平均 */
-        fun difference(a: Frame, b: Frame): Double {
+        fun difference(a: Frame, b: Frame, top: Double = 1.0): Double {
+            val n = (a.width * maxOf(1, (a.height * top).toInt())).coerceAtMost(a.pixels.size)
             var sum = 0L
-            for (i in a.pixels.indices) sum += abs(a.pixels[i] - b.pixels[i])
-            return sum.toDouble() / a.pixels.size
+            for (i in 0 until n) sum += abs(a.pixels[i] - b.pixels[i])
+            return sum.toDouble() / n
         }
 
         /** ピントの目安。隣り合う画素の差(ラプラシアン)の分散。ぼけていると小さくなる */

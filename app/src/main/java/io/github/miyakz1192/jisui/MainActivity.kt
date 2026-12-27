@@ -194,10 +194,25 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
         if (retake != null) Shelf.sentMark(file).delete()  // 撮り直した写真を、もう一度送る
         val shotSettings = settings
         val options = ImageCapture.OutputFileOptions.Builder(file).build()
+        val decided = System.currentTimeMillis()
+        var moved = 0.0
         imageCapture.takePicture(options, ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
+                override fun onCaptureStarted() {
+                    moved = synchronized(auto) { auto.captureStarted() }
+                    shutterLog.write("撮り始め ${file.name} 決めてから%dms 動き=%.1f".format(System.currentTimeMillis() - decided, moved))
+                }
+
                 override fun onImageSaved(result: ImageCapture.OutputFileResults) {
                     capturing = false
+                    // 自動で撮ったのに、撮り始めるまでに大きく動いていたら(めくり始めた)、捨てて撮り直す
+                    if (byAuto && retake == null && moved > auto.settings.captureMoveAbove) {
+                        file.delete()
+                        synchronized(auto) { auto.discardShot() }
+                        message = "撮る途中で動いたので、この写真は捨てました。止めると撮り直します"
+                        shutterLog.write("捨てた ${file.name} 動き=%.1f".format(moved))
+                        return
+                    }
                     shots += 1
                     enqueuePhoto(context, file, shotSettings.book, shotSettings.chapter, replace = retake != null)
                     if (retake != null) retakeSeq = null
