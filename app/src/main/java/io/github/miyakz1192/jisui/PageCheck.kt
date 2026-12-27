@@ -24,7 +24,7 @@ data class PageCheck(
     }.joinToString("・")
 
     companion object {
-        /** 写真への返事(JSON)から読む。page は今の写真の左ページの番号 */
+        /** 写真への返事(JSON)から読む。lastPage は今の写真の左ページの番号(並びと合ったものだけ) */
         fun from(reply: JSONObject): PageCheck {
             val c = reply.optJSONObject("check") ?: return PageCheck()
             fun objs(name: String) = c.optJSONArray(name)?.let { a -> (0 until a.length()).map { a.get(it) } } ?: emptyList()
@@ -35,7 +35,11 @@ data class PageCheck(
                 },
                 duplicates = objs("duplicates").map { it as org.json.JSONArray }.map { it.getInt(0) to it.getInt(1) },
                 surplus = objs("surplus").map { it as JSONObject }.map { Surplus(it.getInt("after"), it.getInt("before"), it.getInt("count")) },
-                lastPage = if (reply.isNull("page")) null else reply.optInt("page"),
+                // 読み違いを出さないよう、章の並びと合った番号だけを使う
+                lastPage = c.optJSONObject("pages")?.let { p ->
+                    val key = reply.optInt("seq").toString()
+                    if (p.has(key)) p.getInt(key) else null
+                },
             )
         }
     }
