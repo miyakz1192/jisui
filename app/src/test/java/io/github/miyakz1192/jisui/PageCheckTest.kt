@@ -24,4 +24,9 @@ class PageCheckTest {
             c.describe(),
         )
     }
+
+    @Test
+    fun 後から撮った抜けを並べ替えると知らせる() {
+        assertEquals("5枚目は 56ページの位置に並べ替えます", PageCheck(late = listOf(5 to 56)).describe())
+    }
 }
