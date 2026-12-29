@@ -3,6 +3,7 @@ package io.github.miyakz1192.jisui
 import android.Manifest
 import android.content.pm.PackageManager
 import android.hardware.Sensor
+import android.hardware.display.DisplayManager
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
@@ -12,6 +13,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.Bundle
 import android.util.Log
+import android.view.Display
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -148,6 +150,26 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
         }
         if (sensor != null) sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
         onDispose { sm?.unregisterListener(listener) }
+    }
+    // 写真の上下を、いまの画面の向きに合わせ続ける。横向き(sensorLandscape)どうしの180度の回転では、
+    // 画面は作り直されないので、撮影の向きが起動したときのまま残り、写真が上下逆さまになっていた
+    DisposableEffect(Unit) {
+        val dm = context.getSystemService(DisplayManager::class.java)
+        fun sync() {
+            val r = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: return
+            if (imageCapture.targetRotation != r) {
+                imageCapture.targetRotation = r
+                shutterLog.write("画面の向き rotation=%d".format(r))
+            }
+        }
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayChanged(id: Int) { if (id == Display.DEFAULT_DISPLAY) sync() }
+            override fun onDisplayAdded(id: Int) {}
+            override fun onDisplayRemoved(id: Int) {}
+        }
+        sync()
+        dm?.registerDisplayListener(listener, null)
+        onDispose { dm?.unregisterDisplayListener(listener) }
     }
     var capturing by remember { mutableStateOf(false) }
     val tone = remember { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 80) }
