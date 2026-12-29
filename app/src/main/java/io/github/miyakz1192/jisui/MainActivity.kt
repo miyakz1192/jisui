@@ -162,6 +162,7 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
     var settings by remember { mutableStateOf(Settings.load(context)) }
     var editing by remember { mutableStateOf(!settings.ready) }
     var confirmDone by remember { mutableStateOf(false) }
+    var finishedDir by remember { mutableStateOf<File?>(null) }  // 撮り終わりを押した章(届く前から自動では撮らない)
     var retakeSeq by remember { mutableStateOf<Int?>(null) }  // 撮り直す写真の番号。次の1枚をこの番号で撮る
     var progress by remember { mutableStateOf(Progress()) }
     val chapterDir = Shelf.chapterDir(root, settings.book, settings.chapter)
@@ -189,6 +190,12 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
         if (!byAuto) synchronized(auto) { auto.markShot(null) }  // 手動で撮ったときも、次はめくりを待つ
         // 撮影の処理はカメラの準備のときに1度だけ作られるので、いまの設定から置き場を求める(作ったときの値を使わない)
         val dir = Shelf.chapterDir(root, settings.book, settings.chapter)
+        // 撮り終わりにした章では、自動では撮らない(撮り終えてスマホを置くときなどに、関係ない写真が撮れるため)。手動なら撮れる
+        if (byAuto && (dir == finishedDir || Shelf.doneMark(dir).exists())) {
+            capturing = false
+            message = "撮り終わりにした章なので、自動では撮りません(撮り足すときは手動で)"
+            return
+        }
         val retake = retakeSeq
         val file = if (retake != null) Shelf.photoFile(dir, retake) else Shelf.nextPhoto(dir)
         if (retake != null) Shelf.sentMark(file).delete()  // 撮り直した写真を、もう一度送る
@@ -350,6 +357,7 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
                 confirmButton = {
                     TextButton(onClick = {
                         enqueueDone(context, chapterDir, settings.book, settings.chapter)
+                        finishedDir = chapterDir
                         confirmDone = false
                         message = "撮り終わりを送ります。次の章は「本と章・送り先」で章を変えてください"
                     }) { Text("撮り終わりにする") }
