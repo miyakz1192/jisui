@@ -11,6 +11,7 @@ data class PageCheck(
     val duplicates: List<Pair<Int, Int>> = emptyList(),
     val surplus: List<Surplus> = emptyList(),
     val lastPage: Int? = null,
+    val late: List<Pair<Int, Int>> = emptyList(),  // (写真の番号, ページ番号) 抜けを後から撮って埋めた写真
 ) {
     data class Missing(val after: Int, val before: Int, val first: Int, val last: Int)
     data class Surplus(val after: Int, val before: Int, val count: Int)
@@ -21,6 +22,7 @@ data class PageCheck(
         missing.forEach { add("抜け: ${it.first}〜${it.last}ページ(${it.after}枚目と${it.before}枚目の間)") }
         duplicates.forEach { add("重複: ${it.first}枚目と${it.second}枚目が同じページ") }
         surplus.forEach { add("同じページの撮り直しが ${it.after}〜${it.before}枚目の間に${it.count}枚") }
+        late.forEach { add("${it.first}枚目は ${it.second}ページの位置に並べ替えます") }
     }.joinToString("・")
 
     companion object {
@@ -34,6 +36,7 @@ data class PageCheck(
                     Missing(it.getInt("after"), it.getInt("before"), p.getInt(0), p.getInt(1))
                 },
                 duplicates = objs("duplicates").map { it as org.json.JSONArray }.map { it.getInt(0) to it.getInt(1) },
+                late = objs("late").map { it as JSONObject }.map { it.getInt("seq") to it.getInt("page") },
                 surplus = objs("surplus").map { it as JSONObject }.map { Surplus(it.getInt("after"), it.getInt("before"), it.getInt("count")) },
                 // 読み違いを出さないよう、章の並びと合った番号だけを使う
                 lastPage = c.optJSONObject("pages")?.let { p ->
