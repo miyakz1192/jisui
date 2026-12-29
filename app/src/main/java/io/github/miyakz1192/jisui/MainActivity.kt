@@ -363,11 +363,13 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
 /** 章の進み具合。サーバの状態は、撮り終わりを送った章についてだけ尋ねる。 */
 data class Progress(val shot: Int = 0, val sent: Int = 0, val noGutter: List<Int> = emptyList(),
                     val blurry: List<Int> = emptyList(),
-                    val doneSent: Boolean = false, val server: String = "") {
+                    val doneSent: Boolean = false, val server: String = "",
+                    val pages: PageCheck = PageCheck()) {
     fun summary(): String = buildString {
         append("撮影 ${shot}枚・送信済み ${sent}枚")
         if (noGutter.isNotEmpty()) append("・本が写っていないので除いた: ${noGutter.joinToString(", ")}枚目")
         if (blurry.isNotEmpty()) append("・ぶれている: ${blurry.joinToString(", ")}枚目")
+        pages.describe().takeIf { it.isNotEmpty() }?.let { append("・$it") }
         if (doneSent) append("・撮り終わりを送信済み")
         if (server.isNotEmpty()) append("・$server")
     }
@@ -385,6 +387,9 @@ data class Progress(val shot: Int = 0, val sent: Int = 0, val noGutter: List<Int
                 runCatching { JSONObject(m.readText()) }.getOrNull()
                     ?.takeIf { !it.optBoolean("gutter_found", true) }?.optInt("seq")
             }
+            // 抜けと重複は、サーバがいちばん最後に受け取った写真への返事が、章全体を見た最新のもの
+            val pages = replies.filter { it.has("check") }.maxByOrNull { it.optDouble("received", 0.0) }
+                ?.let { runCatching { PageCheck.from(it) }.getOrNull() } ?: PageCheck()
             val doneSent = Shelf.doneMark(dir).exists()
             var server = if (doneSent) prev.server else ""
             if (ask != null) {
@@ -392,11 +397,12 @@ data class Progress(val shot: Int = 0, val sent: Int = 0, val noGutter: List<Int
                 server = runCatching {
                     val job = JSONObject(r.body).optJSONObject("job") ?: return@runCatching "サーバ: ジョブなし"
                     val state = STATES[job.optString("state")] ?: job.optString("state")
+                    val note = job.optString("message").takeIf { it.isNotEmpty() }?.let { "($it)" } ?: ""
                     if (job.isNull("pages")) "サーバ: $state"
-                    else "サーバ: $state ${job.optInt("ok")}/${job.optInt("pages")}ページ、要確認 ${job.optInt("review")}件"
+                    else "サーバ: $state ${job.optInt("ok")}/${job.optInt("pages")}ページ、要確認 ${job.optInt("review")}件$note"
                 }.getOrDefault("サーバ: 状態を読めません(${r.code})")
             }
-            return Progress(photos.size, marks.size, noGutter, blurry, doneSent, server)
+            return Progress(photos.size, marks.size, noGutter, blurry, doneSent, server, pages)
         }
     }
 }
