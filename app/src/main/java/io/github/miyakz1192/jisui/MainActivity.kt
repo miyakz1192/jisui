@@ -194,10 +194,25 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
         if (retake != null) Shelf.sentMark(file).delete()  // 撮り直した写真を、もう一度送る
         val shotSettings = settings
         val options = ImageCapture.OutputFileOptions.Builder(file).build()
+        val decided = System.currentTimeMillis()
+        var moved = 0.0
         imageCapture.takePicture(options, ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
+                override fun onCaptureStarted() {
+                    moved = synchronized(auto) { auto.captureStarted() }
+                    shutterLog.write("撮り始め ${file.name} 決めてから%dms 動き=%.1f".format(System.currentTimeMillis() - decided, moved))
+                }
+
                 override fun onImageSaved(result: ImageCapture.OutputFileResults) {
                     capturing = false
+                    // 自動で撮ったのに、撮り始めるまでに大きく動いていたら(めくり始めた)、捨てて撮り直す
+                    if (byAuto && retake == null && moved > auto.settings.captureMoveAbove) {
+                        file.delete()
+                        synchronized(auto) { auto.discardShot() }
+                        message = "撮る途中で動いたので、この写真は捨てました。止めると撮り直します"
+                        shutterLog.write("捨てた ${file.name} 動き=%.1f".format(moved))
+                        return
+                    }
                     shots += 1
                     enqueuePhoto(context, file, shotSettings.book, shotSettings.chapter, replace = retake != null)
                     if (retake != null) retakeSeq = null
@@ -241,6 +256,7 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build()
                     var lastLog = 0L
+                    var lastReason = ""
                     analysis.setAnalyzer(analysisExecutor) { image ->
                         val plane = image.planes[0]
                         val buf = plane.buffer
@@ -250,8 +266,10 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
                         image.close()
                         val now = System.currentTimeMillis()
                         val d = synchronized(auto) { auto.onFrame(frame, now) }
-                        if (now - lastLog > 200 || d.shoot) {  // 数値の合わせ込みのため、記録に残す
+                        // 数値の合わせ込みのため、記録に残す。判定の理由が変わった瞬間(めくり検出・静止の開始・撮影)は間引かない
+                        if (now - lastLog > 200 || d.shoot || d.reason != lastReason) {
                             lastLog = now
+                            lastReason = d.reason
                             val line = "判定 %s 動き=%.1f 鮮鋭度=%.0f 傾き=%.0f %s".format(d.state, d.motion, d.sharpness, d.tilt ?: -1.0, d.reason)
                             Log.i(TAG, line)
                             shutterLog.write(line)
