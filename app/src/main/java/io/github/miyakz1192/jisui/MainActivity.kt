@@ -195,22 +195,23 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
         val shotSettings = settings
         val options = ImageCapture.OutputFileOptions.Builder(file).build()
         val decided = System.currentTimeMillis()
-        var moved = 0.0
+        var moved = AutoShutter.Capture(0.0, null)
         imageCapture.takePicture(options, ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onCaptureStarted() {
                     moved = synchronized(auto) { auto.captureStarted() }
-                    shutterLog.write("撮り始め ${file.name} 決めてから%dms 動き=%.1f".format(System.currentTimeMillis() - decided, moved))
+                    shutterLog.write("撮り始め ${file.name} 決めてから%dms 動き=%.1f 傾き=%.0f".format(
+                        System.currentTimeMillis() - decided, moved.motion, moved.tilt ?: -1.0))
                 }
 
                 override fun onImageSaved(result: ImageCapture.OutputFileResults) {
                     capturing = false
-                    // 自動で撮ったのに、撮り始めるまでに大きく動いていたら(めくり始めた)、捨てて撮り直す
-                    if (byAuto && retake == null && moved > auto.settings.captureMoveAbove) {
+                    // 自動で撮ったのに、撮り始めるまでに大きく動いたか(めくり始めた)、傾いたら(下ろし始めた)、捨てて撮り直す
+                    if (byAuto && retake == null && auto.spoiled(moved)) {
                         file.delete()
                         synchronized(auto) { auto.discardShot() }
-                        message = "撮る途中で動いたので、この写真は捨てました。止めると撮り直します"
-                        shutterLog.write("捨てた ${file.name} 動き=%.1f".format(moved))
+                        message = "撮る途中で動いたか傾いたので、この写真は捨てました。止めると撮り直します"
+                        shutterLog.write("捨てた ${file.name} 動き=%.1f 傾き=%.0f".format(moved.motion, moved.tilt ?: -1.0))
                         return
                     }
                     shots += 1

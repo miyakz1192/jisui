@@ -14,6 +14,7 @@ import kotlin.math.abs
  * 前のページとの比較は、手が写りやすい下側を除いて行う(めくろうと手を伸ばしただけで、同じページを撮らないため)。
  * 撮ると決めてからカメラが実際に撮り始めるまでに大きく動いたら、その写真は捨てて撮り直す
  * (画質優先の撮影は0.6〜1.2秒遅れ、その間にめくり始めると、めくりの途中が写るため)。
+ * その間にスマホが大きく傾いたときも捨てる(撮り終えて下ろす途中や、構え直す途中に、机などが写るため)。
  */
 class AutoShutter(var settings: Settings = Settings()) {
 
@@ -56,6 +57,7 @@ class AutoShutter(var settings: Settings = Settings()) {
     private var shotBefore: Frame? = null  // 捨てた写真の前に撮った画像(捨てたら比較の相手を戻す)
     private var watching = false
     private var motionWhileCapturing = 0.0
+    private var tiltWhileCapturing: Double? = null
 
     /** スマホの水平からの傾き(度)。センサーから入れる。null なら傾きでは止めない */
     @Volatile var tilt: Double? = null
@@ -77,12 +79,25 @@ class AutoShutter(var settings: Settings = Settings()) {
         stillSince = null
         watching = true
         motionWhileCapturing = 0.0
+        tiltWhileCapturing = tilt
     }
 
-    /** カメラが撮り始めたときに呼ぶ。撮ると決めてからの、いちばん大きな動きを返す */
-    fun captureStarted(): Double {
+    /** 撮ると決めてから撮り始めるまでの、いちばん大きな動きと傾き */
+    data class Capture(val motion: Double, val tilt: Double?)
+
+    /** カメラが撮り始めたときに呼ぶ。撮ると決めてからの、いちばん大きな動きと傾きを返す */
+    fun captureStarted(): Capture {
         watching = false
-        return motionWhileCapturing
+        noteTilt(tilt)
+        return Capture(motionWhileCapturing, tiltWhileCapturing)
+    }
+
+    /** 撮り始めるまでに大きく動いたか、傾いたか(自動で撮った写真を捨てるかどうか) */
+    fun spoiled(c: Capture): Boolean =
+        c.motion > settings.captureMoveAbove || (c.tilt ?: 0.0) > settings.maxTilt
+
+    private fun noteTilt(t: Double?) {
+        if (t != null) tiltWhileCapturing = maxOf(tiltWhileCapturing ?: t, t)
     }
 
     /** 撮った写真を捨てたときに呼ぶ。同じページを、もう一度撮れるようにする */
@@ -103,7 +118,10 @@ class AutoShutter(var settings: Settings = Settings()) {
             return Decision(state, false, 0.0, sharp, "最初のフレーム")
         }
         val motion = difference(prev, frame)
-        if (watching) motionWhileCapturing = maxOf(motionWhileCapturing, motion)
+        if (watching) {
+            motionWhileCapturing = maxOf(motionWhileCapturing, motion)
+            noteTilt(tilt)
+        }
         val s = settings
         when (state) {
             State.WAIT_TURN -> {
