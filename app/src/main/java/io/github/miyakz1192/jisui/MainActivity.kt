@@ -162,6 +162,7 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
     var settings by remember { mutableStateOf(Settings.load(context)) }
     var editing by remember { mutableStateOf(!settings.ready) }
     var confirmDone by remember { mutableStateOf(false) }
+    var finishedDir by remember { mutableStateOf<File?>(null) }  // 撮り終わりを押した章(届く前から自動では撮らない)
     var retakeSeq by remember { mutableStateOf<Int?>(null) }  // 撮り直す写真の番号。次の1枚をこの番号で撮る
     var progress by remember { mutableStateOf(Progress()) }
     val chapterDir = Shelf.chapterDir(root, settings.book, settings.chapter)
@@ -189,28 +190,35 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
         if (!byAuto) synchronized(auto) { auto.markShot(null) }  // 手動で撮ったときも、次はめくりを待つ
         // 撮影の処理はカメラの準備のときに1度だけ作られるので、いまの設定から置き場を求める(作ったときの値を使わない)
         val dir = Shelf.chapterDir(root, settings.book, settings.chapter)
+        // 撮り終わりにした章では、自動では撮らない(撮り終えてスマホを置くときなどに、関係ない写真が撮れるため)。手動なら撮れる
+        if (byAuto && (dir == finishedDir || Shelf.doneMark(dir).exists())) {
+            capturing = false
+            message = "撮り終わりにした章なので、自動では撮りません(撮り足すときは手動で)"
+            return
+        }
         val retake = retakeSeq
         val file = if (retake != null) Shelf.photoFile(dir, retake) else Shelf.nextPhoto(dir)
         if (retake != null) Shelf.sentMark(file).delete()  // 撮り直した写真を、もう一度送る
         val shotSettings = settings
         val options = ImageCapture.OutputFileOptions.Builder(file).build()
         val decided = System.currentTimeMillis()
-        var moved = 0.0
+        var moved = AutoShutter.Capture(0.0, null)
         imageCapture.takePicture(options, ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onCaptureStarted() {
                     moved = synchronized(auto) { auto.captureStarted() }
-                    shutterLog.write("撮り始め ${file.name} 決めてから%dms 動き=%.1f".format(System.currentTimeMillis() - decided, moved))
+                    shutterLog.write("撮り始め ${file.name} 決めてから%dms 動き=%.1f 傾き=%.0f".format(
+                        System.currentTimeMillis() - decided, moved.motion, moved.tilt ?: -1.0))
                 }
 
                 override fun onImageSaved(result: ImageCapture.OutputFileResults) {
                     capturing = false
-                    // 自動で撮ったのに、撮り始めるまでに大きく動いていたら(めくり始めた)、捨てて撮り直す
-                    if (byAuto && retake == null && moved > auto.settings.captureMoveAbove) {
+                    // 自動で撮ったのに、撮り始めるまでに大きく動いたか(めくり始めた)、傾いたら(下ろし始めた)、捨てて撮り直す
+                    if (byAuto && retake == null && auto.spoiled(moved)) {
                         file.delete()
                         synchronized(auto) { auto.discardShot() }
-                        message = "撮る途中で動いたので、この写真は捨てました。止めると撮り直します"
-                        shutterLog.write("捨てた ${file.name} 動き=%.1f".format(moved))
+                        message = "撮る途中で動いたか傾いたので、この写真は捨てました。止めると撮り直します"
+                        shutterLog.write("捨てた ${file.name} 動き=%.1f 傾き=%.0f".format(moved.motion, moved.tilt ?: -1.0))
                         return
                     }
                     shots += 1
@@ -349,6 +357,7 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
                 confirmButton = {
                     TextButton(onClick = {
                         enqueueDone(context, chapterDir, settings.book, settings.chapter)
+                        finishedDir = chapterDir
                         confirmDone = false
                         message = "撮り終わりを送ります。次の章は「本と章・送り先」で章を変えてください"
                     }) { Text("撮り終わりにする") }

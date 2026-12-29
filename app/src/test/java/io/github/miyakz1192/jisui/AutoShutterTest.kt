@@ -112,9 +112,31 @@ class AutoShutterTest {
         val a = AutoShutter()
         assertEquals(1, feed(a, List(10) { page(1) }).count { it.shoot })
         feed(a, listOf(page(2, shift = 5)), startMillis = 1000)    // 撮る前にめくり始めた
-        assertTrue(a.captureStarted() > a.settings.captureMoveAbove)
+        assertTrue(a.spoiled(a.captureStarted()))
         a.discardShot()
         assertEquals(AutoShutter.State.WAIT_STILL, a.state)
         assertEquals(1, feed(a, List(10) { page(1) }, startMillis = 2000).count { it.shoot })
+    }
+
+    @Test
+    fun 撮り始めるまでに傾いたら_捨てる写真とみなす() {
+        val a = AutoShutter()
+        a.tilt = 15.0
+        assertEquals(1, feed(a, List(10) { page(1) }).count { it.shoot })
+        a.tilt = 36.0                                                // 撮り終えて下ろし始めた
+        feed(a, listOf(page(1)), startMillis = 1000)
+        a.tilt = 15.0                                                // 撮り始めには戻っていても
+        val c = a.captureStarted()
+        assertEquals(36.0, c.tilt!!, 0.01)
+        assertTrue(a.spoiled(c))
+    }
+
+    @Test
+    fun 撮り始めるまで静かで水平なら_捨てない() {
+        val a = AutoShutter()
+        a.tilt = 15.0
+        assertEquals(1, feed(a, List(10) { page(1) }).count { it.shoot })
+        feed(a, listOf(page(1)), startMillis = 1000)
+        assertFalse(a.spoiled(a.captureStarted()))
     }
 }
