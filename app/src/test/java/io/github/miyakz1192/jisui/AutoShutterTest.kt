@@ -139,4 +139,13 @@ class AutoShutterTest {
         feed(a, listOf(page(1)), startMillis = 1000)
         assertFalse(a.spoiled(a.captureStarted()))
     }
+
+    @Test
+    fun 境目の25度で止めて構えても撮らず_普段の19度なら撮る() {
+        val a = AutoShutter()
+        a.tilt = 25.0  // 遠くから本と机を写すように構えた(テスト7・10で関係ない写真が撮れた角度)
+        assertFalse(feed(a, List(20) { page(1) }).any { it.shoot })
+        a.tilt = 19.0  // 正しく撮れたページの最大
+        assertEquals(1, feed(a, List(10) { page(1) }, startMillis = 3000).count { it.shoot })
+    }
 }
