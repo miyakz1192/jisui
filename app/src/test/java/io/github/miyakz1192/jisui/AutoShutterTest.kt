@@ -148,4 +148,27 @@ class AutoShutterTest {
         a.tilt = 19.0  // 正しく撮れたページの最大
         assertEquals(1, feed(a, List(10) { page(1) }, startMillis = 3000).count { it.shoot })
     }
+
+    @Test
+    fun 露光のあいだに動いたら_捨てる写真とみなす() {
+        val a = AutoShutter()
+        assertEquals(1, feed(a, List(10) { page(1) }).count { it.shoot })
+        a.captureStarted(1000)
+        feed(a, listOf(page(1), page(2, shift = 5)), startMillis = 1100)  // 露光のあいだに手が動いた
+        feed(a, listOf(page(3, shift = 9)), startMillis = 1600)          // 露光のあと(めくり始め)は数えない
+        val e = a.exposureEnded()
+        assertEquals(2, e.frames)
+        assertTrue(a.shaken(e))
+    }
+
+    @Test
+    fun 露光のあいだ静かなら_捨てない_フレームが届かなければ判断しない() {
+        val a = AutoShutter()
+        assertEquals(1, feed(a, List(10) { page(1) }).count { it.shoot })
+        a.captureStarted(1000)
+        feed(a, List(3) { page(1) }, startMillis = 1100)
+        assertFalse(a.shaken(a.exposureEnded()))
+        a.captureStarted(5000)
+        assertFalse(a.shaken(a.exposureEnded()))  // 撮影中に映像が止まる端末
+    }
 }
