@@ -228,19 +228,23 @@ fun CameraWithShutter(volumeShutter: MutableIntState) {
         imageCapture.takePicture(options, ContextCompat.getMainExecutor(context),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onCaptureStarted() {
-                    moved = synchronized(auto) { auto.captureStarted() }
+                    moved = synchronized(auto) { auto.captureStarted(System.currentTimeMillis()) }
                     shutterLog.write("撮り始め ${file.name} 決めてから%dms 動き=%.1f 傾き=%.0f".format(
                         System.currentTimeMillis() - decided, moved.motion, moved.tilt ?: -1.0))
                 }
 
                 override fun onImageSaved(result: ImageCapture.OutputFileResults) {
                     capturing = false
-                    // 自動で撮ったのに、撮り始めるまでに大きく動いたか(めくり始めた)、傾いたら(下ろし始めた)、捨てて撮り直す
-                    if (byAuto && retake == null && auto.spoiled(moved)) {
+                    val exposed = synchronized(auto) { auto.exposureEnded() }
+                    shutterLog.write("露光 ${file.name} 動き=%.1f フレーム=%d".format(exposed.motion, exposed.frames))
+                    // 自動で撮ったのに、撮り始めるまでに大きく動いたか(めくり始めた)、傾いたか(下ろし始めた)、
+                    // 露光のあいだに動いたら(文字が二重に写る)、捨てて撮り直す
+                    if (byAuto && retake == null && (auto.spoiled(moved) || auto.shaken(exposed))) {
                         file.delete()
                         synchronized(auto) { auto.discardShot() }
                         message = "撮る途中で動いたか傾いたので、この写真は捨てました。止めると撮り直します"
-                        shutterLog.write("捨てた ${file.name} 動き=%.1f 傾き=%.0f".format(moved.motion, moved.tilt ?: -1.0))
+                        shutterLog.write("捨てた ${file.name} 動き=%.1f 傾き=%.0f 露光中の動き=%.1f".format(
+                            moved.motion, moved.tilt ?: -1.0, exposed.motion))
                         return
                     }
                     shots += 1

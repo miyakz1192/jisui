@@ -15,6 +15,7 @@ import kotlin.math.abs
  * 撮ると決めてからカメラが実際に撮り始めるまでに大きく動いたら、その写真は捨てて撮り直す
  * (画質優先の撮影は0.6〜1.2秒遅れ、その間にめくり始めると、めくりの途中が写るため)。
  * その間にスマホが大きく傾いたときも捨てる(撮り終えて下ろす途中や、構え直す途中に、机などが写るため)。
+ * 撮り始めてからしばらく(露光と、画質優先の撮影で重ねる数枚の間)に動いたときも捨てる(文字が二重に写るため)。
  */
 class AutoShutter(var settings: Settings = Settings()) {
 
@@ -37,6 +38,10 @@ class AutoShutter(var settings: Settings = Settings()) {
         val compareTop: Double = 0.65,
         /** 撮ると決めてから撮り始めるまでに、これを超える動きがあれば、その写真を捨てる */
         val captureMoveAbove: Double = 8.0,
+        /** 撮り始めてから、この時間のあいだを露光とみなして動きを見張る */
+        val exposureMillis: Long = 400,
+        /** 露光のあいだに、これを超える動きがあれば、その写真を捨てる(文字が二重に写る) */
+        val exposureMoveAbove: Double = 8.0,
     )
 
     enum class State { WAIT_STILL, WAIT_TURN }
@@ -60,6 +65,9 @@ class AutoShutter(var settings: Settings = Settings()) {
     private var watching = false
     private var motionWhileCapturing = 0.0
     private var tiltWhileCapturing: Double? = null
+    private var exposeUntil: Long? = null  // 露光の見張りを終える時刻
+    private var motionWhileExposing = 0.0
+    private var framesWhileExposing = 0
 
     /** スマホの水平からの傾き(度)。センサーから入れる。null なら傾きでは止めない */
     @Volatile var tilt: Double? = null
@@ -71,6 +79,7 @@ class AutoShutter(var settings: Settings = Settings()) {
         shotBefore = null
         stillSince = null
         watching = false
+        exposeUntil = null
     }
 
     /** 手動で撮ったときにも呼ぶ。次は、めくりを待つ。撮り始めるまでの動きの見張りも始める */
@@ -87,12 +96,30 @@ class AutoShutter(var settings: Settings = Settings()) {
     /** 撮ると決めてから撮り始めるまでの、いちばん大きな動きと傾き */
     data class Capture(val motion: Double, val tilt: Double?)
 
-    /** カメラが撮り始めたときに呼ぶ。撮ると決めてからの、いちばん大きな動きと傾きを返す */
-    fun captureStarted(): Capture {
+    /** カメラが撮り始めたときに呼ぶ。撮ると決めてからの、いちばん大きな動きと傾きを返す。
+     *  timeMillis を渡すと、そこから露光の見張りを始める(フレームと同じ時計で渡す) */
+    fun captureStarted(timeMillis: Long? = null): Capture {
         watching = false
         noteTilt(tilt)
+        if (timeMillis != null) {
+            exposeUntil = timeMillis + settings.exposureMillis
+            motionWhileExposing = 0.0
+            framesWhileExposing = 0
+        }
         return Capture(motionWhileCapturing, tiltWhileCapturing)
     }
+
+    /** 露光のあいだの、いちばん大きな動きと、そのあいだに届いたフレームの数 */
+    data class Exposure(val motion: Double, val frames: Int)
+
+    /** 写真ができたときに呼ぶ。露光のあいだの動きを返し、見張りを終える */
+    fun exposureEnded(): Exposure {
+        exposeUntil = null
+        return Exposure(motionWhileExposing, framesWhileExposing)
+    }
+
+    /** 露光のあいだに大きく動いたか(文字が二重に写る)。フレームが届かなければ判断しない */
+    fun shaken(e: Exposure): Boolean = e.frames > 0 && e.motion > settings.exposureMoveAbove
 
     /** 撮り始めるまでに大きく動いたか、傾いたか(自動で撮った写真を捨てるかどうか) */
     fun spoiled(c: Capture): Boolean =
@@ -108,6 +135,7 @@ class AutoShutter(var settings: Settings = Settings()) {
         state = State.WAIT_STILL
         stillSince = null
         watching = false
+        exposeUntil = null
     }
 
     fun onFrame(frame: Frame, timeMillis: Long): Decision = decide(frame, timeMillis).copy(tilt = tilt)
@@ -123,6 +151,11 @@ class AutoShutter(var settings: Settings = Settings()) {
         if (watching) {
             motionWhileCapturing = maxOf(motionWhileCapturing, motion)
             noteTilt(tilt)
+        }
+        val until = exposeUntil
+        if (until != null && timeMillis <= until) {
+            motionWhileExposing = maxOf(motionWhileExposing, motion)
+            framesWhileExposing++
         }
         val s = settings
         when (state) {
